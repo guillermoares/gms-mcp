@@ -505,7 +505,31 @@ class TestBridgeInstallerGMLContent(unittest.TestCase):
         self.assertLess(content.index('case "inst_call":'), content.index("default:"))
         self.assertIn("string_split(_parts[2]", content)
         self.assertIn("method_call(_fn, _args)", content)
-        self.assertIn('return "ERROR:" + string(_ex.message);', content)
+        self.assertIn('return "ERROR:" + __mcp_err(_ex);', content)
+
+    def test_async_event_contains_inspection_commands(self):
+        """Test Other_68.gml ships inst_get/inst_set/inst_nth/layer/mouse commands before the default case."""
+        content = (self.project_root / "objects" / BRIDGE_OBJECT_NAME / "Other_68.gml").read_text()
+        default_pos = content.index("default:")
+
+        for command in ("inst_get", "inst_set", "inst_nth", "layer_list", "layer_vis", "mouse_set", "mouse_off"):
+            marker = f'case "{command}":'
+            self.assertIn(marker, content)
+            self.assertLess(content.index(marker), default_pos)
+
+        # dotted paths and array indexes are walked, never silently ignored
+        self.assertIn("function __mcp_walk(", content)
+        self.assertIn("instance_find(_o, _nth)", content)
+        self.assertIn('return "ERROR:No " + _name + " in " + _parts[2];', content)
+        self.assertIn("layer_set_visible(_parts[1]", content)
+
+    def test_mouse_override_helpers_and_release(self):
+        """Test the fake mouse is read via script helpers and cleared on mouse_off and destroy."""
+        script = (self.project_root / "scripts" / BRIDGE_SCRIPT_NAME / f"{BRIDGE_SCRIPT_NAME}.gml").read_text()
+        self.assertIn("function __mcp_mouse_gui_x(", script)
+        self.assertIn("function __mcp_mouse_gui_y(", script)
+        destroy = (self.project_root / "objects" / BRIDGE_OBJECT_NAME / "Destroy_0.gml").read_text()
+        self.assertIn("global.__mcp_mouse = undefined;", destroy)
 
     def test_script_contains_log_function(self):
         """Test __mcp_log.gml contains logging function."""
