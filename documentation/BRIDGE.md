@@ -221,12 +221,37 @@ If `game_connected` is false, the bridge object likely is not instantiated.
 
 `gm_run_command("inst_call <object|global> <dotted.path> [args...]", project_root=...)` calls a method stored in a variable.
 
-- The first word is an object name (its first instance) or `global`.
+- The first word is an object name (its first instance, or `<object>#<n>` for the n-th) or `global`.
 - The dotted path walks struct/instance variables; the last segment is the method to call.
 - Arguments are space-separated; numeric ones are converted to numbers.
 - The result is `OK:<value>`, or `ERROR:<message>` (the call is wrapped in try/catch so a throw cannot hang the game).
 - Examples: `inst_call global level.stage.spawn_snack`, `inst_call obj_hud shop.buy 3`.
 - Needs GameMaker 2023+ (`string_split`). Only bridges installed after this command was added have it; installed bridges are not changed.
+
+### Reading and writing game state
+
+All paths are dotted and may index arrays (`items[2]`). `<object>` is the first instance; `<object>#<n>` is the n-th (0-based, `instance_find` order). `global` starts at a global variable. Every command returns `OK:<value>` or `ERROR:<message>` naming what failed; none fails silently.
+
+- `inst_get <object[#n]|global> <path>` - read a value. Example: `inst_get global level.score`, `inst_get obj_enemy#2 hp`.
+- `inst_nth <object> <n> <path>` - same as `inst_get <object>#<n> <path>`.
+- `inst_set <object[#n]|global> <path> <value>` - write an existing variable (numbers are converted, anything else is a string). Example: `inst_set obj_hud shop.prices[1] 40`. A missing path returns an error instead of doing nothing.
+- `inst_call` also accepts `<object>#<n>`.
+- Values cannot contain spaces.
+
+### Layers
+
+- `layer_list` -> `OK:<name>:<visible 0|1>:<depth>;...` for the current room.
+- `layer_vis <name> [0|1]` - set visibility, or report it when the flag is omitted.
+
+### Faking the mouse: `mouse_set` / `mouse_off`
+
+`mouse_set <x> <y>` fakes the GUI-space mouse position without moving the host cursor; `mouse_off` (or destroying the bridge) restores the real one. GameMaker cannot override built-in functions, so the game must read the mouse through the bridge script helpers `__mcp_mouse_gui_x([device])` and `__mcp_mouse_gui_y([device])`. They return the faked position while one is set, otherwise `device_mouse_x_to_gui` / `device_mouse_y_to_gui`. Only code that calls these helpers sees the fake.
+
+### Pitfalls for UI testing
+
+- Do not use `event_data` in layer scripts (layer begin/end scripts): it can hang the game with no log, because GameMaker opens an error dialog on the hidden desktop. Read the layer or instance state with the commands above instead.
+- A mouse move and a click in the same frame do not register. Do `mouse_move`, wait about 1 s, then `mouse_click`. With `mouse_set`, set the position, wait a frame or more, then trigger the click.
+- Only bridges installed after these commands were added have them; installed bridges are not changed.
 
 ### Step 5: Spawn an object and read its logs
 

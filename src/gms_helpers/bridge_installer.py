@@ -420,6 +420,20 @@ function __mcp_send_response(_cmd_id, _result) {
         buffer_delete(_buffer);
     }
 }
+
+/// @function __mcp_mouse_gui_x([device])
+/// @description device_mouse_x_to_gui, or the position set by the bridge command mouse_set
+function __mcp_mouse_gui_x(_dev = 0) {
+    if (variable_global_exists("__mcp_mouse") && is_array(global.__mcp_mouse)) return global.__mcp_mouse[0];
+    return device_mouse_x_to_gui(_dev);
+}
+
+/// @function __mcp_mouse_gui_y([device])
+/// @description device_mouse_y_to_gui, or the position set by the bridge command mouse_set
+function __mcp_mouse_gui_y(_dev = 0) {
+    if (variable_global_exists("__mcp_mouse") && is_array(global.__mcp_mouse)) return global.__mcp_mouse[1];
+    return device_mouse_y_to_gui(_dev);
+}
 """
 
         return script_yy_path, script_data, script_gml
@@ -521,6 +535,7 @@ function __mcp_send_response(_cmd_id, _result) {
 global.__mcp_socket = -1;
 global.__mcp_enabled = false;
 global.__mcp_buffer = "";
+global.__mcp_mouse = undefined;
 global.__mcp_port = {port};
 var _p = environment_get_variable("GMR_BRIDGE_PORT");
 if (_p != "") global.__mcp_port = real(_p);
@@ -701,24 +716,13 @@ function __mcp_execute_command(_command) {
             return "OK:" + string(instance_count);
             
         case "inst_call":
-            // inst_call <object|global> <dotted.path> [args...]
-            if (array_length(_parts) < 3) return "ERROR:Usage: inst_call <object|global> <dotted.path> [args]";
+            // inst_call <object[#n]|global> <dotted.path> [args...]
+            if (array_length(_parts) < 3) return "ERROR:Usage: inst_call <object[#n]|global> <dotted.path> [args]";
             try {
                 var _path = string_split(_parts[2], ".");
-                var _n = array_length(_path), _i = 0, _cur;
-                if (_parts[1] == "global") {
-                    if (_n < 2 || !variable_global_exists(_path[0])) return "ERROR:Need global.<name>.<method>";
-                    _cur = variable_global_get(_path[0]);
-                    _i = 1;
-                } else {
-                    var _o = asset_get_index(_parts[1]);
-                    if (_o < 0 || !instance_exists(_o)) return "ERROR:No instance of " + _parts[1];
-                    _cur = instance_find(_o, 0);
-                }
-                for (var _k = _i; _k < _n - 1; _k++) {
-                    if (!variable_instance_exists(_cur, _path[_k])) return "ERROR:No " + _path[_k];
-                    _cur = variable_instance_get(_cur, _path[_k]);
-                }
+                var _n = array_length(_path);
+                if (_parts[1] == "global" && _n < 2) return "ERROR:Need global.<name>.<method>";
+                var _cur = __mcp_walk(_parts[1], _path, _n - 1);
                 var _name = _path[_n - 1];
                 if (!variable_instance_exists(_cur, _name)) return "ERROR:No " + _name;
                 var _fn = variable_instance_get(_cur, _name);
@@ -732,12 +736,160 @@ function __mcp_execute_command(_command) {
                 return "OK:" + string(method_call(_fn, _args));
             } catch (_ex) {
                 // a throw here would open an error dialog and hang the game
-                return "ERROR:" + string(_ex.message);
+                return "ERROR:" + __mcp_err(_ex);
             }
             
+        case "inst_get":
+            // inst_get <object[#n]|global> <dotted.path[idx]>
+            if (array_length(_parts) < 3) return "ERROR:Usage: inst_get <object[#n]|global> <dotted.path>";
+            try {
+                var _segs = string_split(_parts[2], ".");
+                return "OK:" + string(__mcp_walk(_parts[1], _segs, array_length(_segs)));
+            } catch (_ex) {
+                return "ERROR:" + __mcp_err(_ex);
+            }
+
+        case "inst_nth":
+            // inst_nth <object> <n> <dotted.path[idx]>  (n is 0-based, instance_find order)
+            if (array_length(_parts) < 4) return "ERROR:Usage: inst_nth <object> <n> <dotted.path>";
+            try {
+                var _segs = string_split(_parts[3], ".");
+                return "OK:" + string(__mcp_walk(_parts[1] + "#" + _parts[2], _segs, array_length(_segs)));
+            } catch (_ex) {
+                return "ERROR:" + __mcp_err(_ex);
+            }
+
+        case "inst_set":
+            // inst_set <object[#n]|global> <dotted.path[idx]> <value>
+            if (array_length(_parts) < 4) return "ERROR:Usage: inst_set <object[#n]|global> <dotted.path> <value>";
+            try {
+                var _segs = string_split(_parts[2], ".");
+                var _last = array_length(_segs) - 1;
+                var _val = __mcp_parse(_parts[3]);
+                var _name = __mcp_seg_name(_segs[_last]);
+                var _idx = __mcp_seg_index(_segs[_last]);
+                if (_parts[1] == "global" && _last == 0) {
+                    if (!variable_global_exists(_name)) return "ERROR:No global " + _name;
+                    if (is_undefined(_idx)) variable_global_set(_name, _val);
+                    else {
+                        var _g = variable_global_get(_name);
+                        if (!is_array(_g) || _idx < 0 || _idx >= array_length(_g)) return "ERROR:Bad index in " + _segs[_last];
+                        _g[_idx] = _val;
+                    }
+                    return "OK:Set " + _parts[2];
+                }
+                var _cur = __mcp_walk(_parts[1], _segs, _last);
+                if (!variable_instance_exists(_cur, _name)) return "ERROR:No " + _name + " in " + _parts[2];
+                if (is_undefined(_idx)) variable_instance_set(_cur, _name, _val);
+                else {
+                    var _arr = variable_instance_get(_cur, _name);
+                    if (!is_array(_arr) || _idx < 0 || _idx >= array_length(_arr)) return "ERROR:Bad index in " + _segs[_last];
+                    _arr[_idx] = _val;
+                }
+                return "OK:Set " + _parts[2];
+            } catch (_ex) {
+                return "ERROR:" + __mcp_err(_ex);
+            }
+
+        case "layer_list":
+            // layer_list -> OK:name:visible:depth;...
+            var _out = [];
+            var _layers = layer_get_all();
+            for (var _l = 0; _l < array_length(_layers); _l++) {
+                array_push(_out, layer_get_name(_layers[_l]) + ":" + string(layer_get_visible(_layers[_l]) ? 1 : 0) + ":" + string(layer_get_depth(_layers[_l])));
+            }
+            var _joined = "";
+            for (var _j = 0; _j < array_length(_out); _j++) _joined += (_j > 0 ? ";" : "") + _out[_j];
+            return "OK:" + _joined;
+
+        case "layer_vis":
+            // layer_vis <name> [0|1]  (no flag: report current state)
+            if (array_length(_parts) < 2) return "ERROR:Usage: layer_vis <name> [0|1]";
+            if (!layer_exists(_parts[1])) return "ERROR:Layer not found: " + _parts[1];
+            if (array_length(_parts) > 2) layer_set_visible(_parts[1], _parts[2] != "0");
+            return "OK:" + _parts[1] + "=" + string(layer_get_visible(_parts[1]) ? 1 : 0);
+
+        case "mouse_set":
+            // mouse_set <x> <y>: fake GUI mouse position for __mcp_mouse_gui_x/y
+            if (array_length(_parts) < 3) return "ERROR:Usage: mouse_set <x> <y>";
+            try {
+                global.__mcp_mouse = [real(_parts[1]), real(_parts[2])];
+            } catch (_ex) {
+                return "ERROR:" + __mcp_err(_ex);
+            }
+            return "OK:Mouse " + _parts[1] + "," + _parts[2];
+
+        case "mouse_off":
+            global.__mcp_mouse = undefined;
+            return "OK:Mouse released";
+
         default:
             return "ERROR:Unknown command: " + _action;
     }
+}
+
+/// @function __mcp_err(exception)
+function __mcp_err(_ex) {
+    return is_struct(_ex) && variable_struct_exists(_ex, "message") ? string(_ex.message) : string(_ex);
+}
+
+/// @function __mcp_parse(text)
+/// @description number if the text is numeric, else the string
+function __mcp_parse(_s) {
+    var _num = undefined;
+    try { _num = real(_s); } catch (_e) { _num = undefined; }
+    return is_undefined(_num) ? _s : _num;
+}
+
+/// @function __mcp_seg_name(segment)
+function __mcp_seg_name(_seg) {
+    var _b = string_pos("[", _seg);
+    return _b > 0 ? string_copy(_seg, 1, _b - 1) : _seg;
+}
+
+/// @function __mcp_seg_index(segment)
+/// @description the array index in "name[3]", or undefined
+function __mcp_seg_index(_seg) {
+    var _b = string_pos("[", _seg);
+    if (_b <= 0) return undefined;
+    return real(string_copy(_seg, _b + 1, string_length(_seg) - _b - 1));
+}
+
+/// @function __mcp_apply_index(value, segment)
+function __mcp_apply_index(_v, _seg) {
+    var _idx = __mcp_seg_index(_seg);
+    if (is_undefined(_idx)) return _v;
+    if (!is_array(_v)) throw "Not an array: " + _seg;
+    if (_idx < 0 || _idx >= array_length(_v)) throw "Index out of range: " + _seg;
+    return _v[_idx];
+}
+
+/// @function __mcp_walk(who, segments, count)
+/// @description Walk the first count path segments from "global" or "object[#n]" and return the value reached
+function __mcp_walk(_who, _segs, _count) {
+    var _i = 0, _cur;
+    if (_who == "global") {
+        if (_count < 1) throw "Need global.<name>";
+        var _gn = __mcp_seg_name(_segs[0]);
+        if (!variable_global_exists(_gn)) throw "No global " + _gn;
+        _cur = __mcp_apply_index(variable_global_get(_gn), _segs[0]);
+        _i = 1;
+    } else {
+        var _h = string_pos("#", _who);
+        var _oname = _h > 0 ? string_copy(_who, 1, _h - 1) : _who;
+        var _nth = _h > 0 ? real(string_delete(_who, 1, _h)) : 0;
+        var _o = asset_get_index(_oname);
+        if (_o < 0 || !object_exists(_o)) throw "Object not found: " + _oname;
+        if (_nth < 0 || _nth >= instance_number(_o)) throw "No instance " + string(_nth) + " of " + _oname;
+        _cur = instance_find(_o, _nth);
+    }
+    for (; _i < _count; _i++) {
+        var _name = __mcp_seg_name(_segs[_i]);
+        if (!is_struct(_cur) && !instance_exists(_cur)) throw "Cannot read " + _name + " of a non-struct value";
+        if (!variable_instance_exists(_cur, _name)) throw "No " + _name;
+        _cur = __mcp_apply_index(variable_instance_get(_cur, _name), _segs[_i]);
+    }
+    return _cur;
 }
 """
 
@@ -748,6 +900,7 @@ if (global.__mcp_socket >= 0) {
     global.__mcp_socket = -1;
 }
 global.__mcp_enabled = false;
+global.__mcp_mouse = undefined;
 """
 
         return object_yy_path, object_data, events
